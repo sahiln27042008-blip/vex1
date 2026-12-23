@@ -1,0 +1,60 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vex-agent-pod
+  labels:
+    app: vex-agent
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: vex-agent
+  template:
+    metadata:
+      labels:
+        app: vex-agent
+        vex.protocol/one-door: "enforced"
+    spec:
+      containers:
+        - name: agent
+          image: python:3.11-alpine
+          command: ["python", "-u", "/app/agent.py"]
+          env:
+            - name: VEX_URL
+              value: "http://127.0.0.1:4100"
+            - name: HTTP_PROXY
+              value: "http://127.0.0.1:4100"
+            - name: HTTPS_PROXY
+              value: "http://127.0.0.1:4100"
+        - name: vexd
+          image: vexd:latest
+          args:
+            - "--policy=/etc/vex/policy.json"
+            - "--deadman-ttl=60s"
+          env:
+            - name: VEX_LISTEN
+              value: "127.0.0.1:4100"
+            - name: VEX_WAL_PATH
+              value: "/var/lib/vex/vex.wal"
+            - name: VEX_BUDGET_CAP
+              value: "50000"
+          ports:
+            - containerPort: 4100
+          volumeMounts:
+            - name: vex-policy-vol
+              mountPath: /etc/vex
+              readOnly: true
+            - name: vex-wal-vol
+              mountPath: /var/lib/vex
+          livenessProbe:
+            httpGet:
+              path: /_vex/health
+              port: 4100
+            initialDelaySeconds: 2
+            periodSeconds: 5
+      volumes:
+        - name: vex-policy-vol
+          configMap:
+            name: vex-policy
+        - name: vex-wal-vol
+          emptyDir: {}

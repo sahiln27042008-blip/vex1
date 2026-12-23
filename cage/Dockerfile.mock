@@ -1,0 +1,4 @@
+FROM python:3.11-alpine
+COPY bin/mock-target /usr/local/bin/mock-target
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/mock-target"]

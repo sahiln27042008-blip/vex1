@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vex-policy
+  labels:
+    app: vex-agent
+data:
+  policy.json: |
+    {
+      "max_cost_per_call": 5000,
+      "max_mutations_per_root": 50,
+      "allowed_hosts": ["api.stripe.com", "api.openai.com", "api.hubapi.com"],
+      "allowed_methods": ["GET", "POST", "PUT", "PATCH"]
+    }

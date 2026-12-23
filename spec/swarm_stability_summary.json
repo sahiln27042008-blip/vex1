@@ -1,0 +1,22 @@
+{
+  "symbolic_proof": {
+    "ode_dq_dt": "lam0 - mu*(1 - R0)",
+    "lyapunov_V": "q**2/2",
+    "lyapunov_dV_dt": "q*(lam0 + mu*(R0 - 1))",
+    "critical_R0_threshold": "(-lam0 + mu)/mu",
+    "dV_dt_vex_R0_0.20": -200.0,
+    "dV_dt_storm_R0_1.25": 850.0,
+    "lyapunov_stable_under_vex": true,
+    "metastable_collapse_under_storm": true
+  },
+  "simulation_metrics": {
+    "max_R0_baseline": 2.375,
+    "max_R0_vex": 0.2,
+    "final_q_baseline": 8705.765,
+    "final_q_vex": 0.06,
+    "final_goodput_baseline": 5.0,
+    "final_goodput_vex": 59.976,
+    "baseline_metastable_collapse": true,
+    "vex_recovered_cleanly": true
+  }
+}

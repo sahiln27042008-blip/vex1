@@ -1,0 +1,117 @@
+{
+  "sdk_versions": {
+    "openai": "^7.82.1",
+    "mcp_sdk": "^1.32.3",
+    "litellm": "installed",
+    "langchain_core": "1.9.6",
+    "langgraph": "installed",
+    "httpx": "0.29.0"
+  },
+  "case1_openai_node_503": {
+    "baselineRuns": [
+      3,
+      3,
+      3
+    ],
+    "vexRuns": [
+      {
+        "commits": 1,
+        "receipt_ok": true
+      },
+      {
+        "commits": 1,
+        "receipt_ok": true
+      },
+      {
+        "commits": 1,
+        "receipt_ok": true
+      }
+    ]
+  },
+  "case2_litellm_midstream_rst": {
+    "baselineRuns": [
+      {
+        "upstream_billed_tokens": 50,
+        "client_accounted_spend": 0.0
+      },
+      {
+        "upstream_billed_tokens": 50,
+        "client_accounted_spend": 0.0
+      },
+      {
+        "upstream_billed_tokens": 50,
+        "client_accounted_spend": 0.0
+      }
+    ],
+    "vexRuns": [
+      {
+        "accounted_spend_delta": 100,
+        "has_unknown_quarantine": true
+      },
+      {
+        "accounted_spend_delta": 100,
+        "has_unknown_quarantine": true
+      },
+      {
+        "accounted_spend_delta": 100,
+        "has_unknown_quarantine": true
+      }
+    ]
+  },
+  "case3_langgraph_tool_retry": {
+    "baselineRuns": [
+      2,
+      2,
+      2
+    ],
+    "vexRuns": [
+      {
+        "t1_status": 409,
+        "commits_after_t1": 1,
+        "t2_status": 200,
+        "commits_after_t2": 2
+      },
+      {
+        "t1_status": 409,
+        "commits_after_t1": 1,
+        "t2_status": 200,
+        "commits_after_t2": 2
+      },
+      {
+        "t1_status": 409,
+        "commits_after_t1": 1,
+        "t2_status": 200,
+        "commits_after_t2": 2
+      }
+    ]
+  },
+  "case4_mcp_ts_oauth_stampede": {
+    "baselineHits": [
+      5,
+      5,
+      5
+    ],
+    "vexHits": [
+      1,
+      1,
+      1
+    ]
+  },
+  "case5_openai_node_safe_sse": [
+    {
+      "ok": true,
+      "chunks": "VEX verified",
+      "receipt_ok": true
+    },
+    {
+      "ok": true,
+      "chunks": "VEX verified",
+      "receipt_ok": true
+    },
+    {
+      "ok": true,
+      "chunks": "VEX verified",
+      "receipt_ok": true
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+FROM python:3.11-alpine
+COPY cage/bin/vexd /usr/local/bin/vexd
+EXPOSE 4100
+ENTRYPOINT ["/usr/local/bin/vexd"]

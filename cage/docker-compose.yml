@@ -1,0 +1,44 @@
+services:
+  mock-target:
+    build:
+      context: .
+      dockerfile: Dockerfile.mock
+    networks:
+      - egress_net
+
+  vexd:
+    build:
+      context: ..
+      dockerfile: cage/Dockerfile.vexd
+    environment:
+      VEX_LISTEN: ":4100"
+      VEX_UPSTREAM_URL: "http://mock-target:8080"
+      VEX_WAL_PATH: "/tmp/vex.wal"
+      VEX_BUDGET_CAP: "500"
+    depends_on:
+      - mock-target
+    networks:
+      - cage_internal
+      - egress_net
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4100/_vex/health"]
+      interval: 1s
+      timeout: 2s
+      retries: 15
+
+  agent:
+    image: python:3.11-alpine
+    volumes:
+      - ./agent_test.py:/agent_test.py:ro
+    command: ["python", "/agent_test.py"]
+    depends_on:
+      vexd:
+        condition: service_healthy
+    networks:
+      - cage_internal
+
+networks:
+  cage_internal:
+    internal: true
+  egress_net:
+    driver: bridge

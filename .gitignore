@@ -1,0 +1,21 @@
+# Virtual environments & dependencies
+bench/real_sdks/.venv/
+bench/real_sdks/node/node_modules/
+__pycache__/
+*.pyc
+
+# Compiled binaries & build artifacts
+cage/bin/
+deploy/k8s/bin/
+*.exe
+
+# TLA+ TLC state dumps
+spec/states/
+
+# Runtime logs, WALs, databases, secrets
+*.log
+*.wal
+*.db
+.env*
+*.pem
+*.key

@@ -1,0 +1,26 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: vex-one-door-egress
+spec:
+  podSelector:
+    matchLabels:
+      vex.protocol/one-door: "enforced"
+  policyTypes:
+    - Egress
+  egress:
+    # Allow DNS resolution only; all external HTTP/SaaS traffic is forced through localhost:4100 (vexd sidecar)
+    # or an explicit egress-gateway namespace/CIDR owned by vexd.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # Allow vexd sidecar egress only to approved SaaS/API gateway endpoints (port 443)
+    - ports:
+        - protocol: TCP
+          port: 443

@@ -1,0 +1,4 @@
+FROM scratch
+COPY bin/vexd /vexd
+EXPOSE 4100
+ENTRYPOINT ["/vexd"]

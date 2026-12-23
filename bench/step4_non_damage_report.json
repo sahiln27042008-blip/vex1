@@ -1,0 +1,37 @@
+{
+  "fleet_pods": 10,
+  "agents": 100,
+  "guarantee_1_hotpath_latency": {
+    "in_memory_hotpath_ms": 0.1695,
+    "docker_fleet_p50_ms": 10.712,
+    "docker_fleet_p95_ms": 19.822,
+    "docker_fleet_p99_ms": 26.442,
+    "baseline_p50_ms": 1.304,
+    "pass_sub_ms_hotpath": true
+  },
+  "guarantee_2_sse_ttft": {
+    "baseline_ttft_p50_ms": 2.001,
+    "vex_ttft_p50_ms": 2.064,
+    "ttft_delta_ms": 0.063,
+    "stream_full_body_ms": 150.0,
+    "pass_ttft_preserved": true
+  },
+  "guarantee_3_zero_false_positives": {
+    "legitimate_payments": 200,
+    "passed": 200,
+    "pass_rate": 1.0,
+    "pass_zero_false_positives": true
+  },
+  "guarantee_4_blast_radius": {
+    "killed_pods_pct": 10,
+    "surviving_pods_goodput": 1.0,
+    "restarted_pod_recovered": true,
+    "max_commits_per_key": 1,
+    "pass_shared_nothing": true
+  },
+  "guarantee_5_recovery_no_sawtooth": {
+    "post_fault_goodput": 0.9534,
+    "total_samples": 1800,
+    "pass_smooth_recovery": true
+  }
+}
