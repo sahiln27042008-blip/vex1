@@ -9,12 +9,19 @@ export interface VexCallOpts {
 export class VexGate {
   private proc?: ChildProcess;
   private endpoint: string;
+  public readonly unixSocket?: string;
   constructor(endpoint?: string, private rootId = "root", private epoch = 0) {
-    this.endpoint = (endpoint ?? process.env.VEX_URL ?? "http://127.0.0.1:4100").replace(/\/+$/, "");
+    const raw = (endpoint ?? process.env.VEX_URL ?? "http://127.0.0.1:4100").replace(/\/+$/, "");
+    if (raw.startsWith("unix://")) {
+      this.unixSocket = raw.slice("unix://".length);
+      this.endpoint = "http://localhost";
+    } else {
+      this.endpoint = raw;
+    }
   }
 
   async start(binPath = "vexd"): Promise<void> {
-    if (process.env.VEX_URL || (await this.healthy())) return;
+    if (process.env.VEX_URL || this.unixSocket || (await this.healthy())) return;
     this.proc = spawn(binPath, [], { env: { ...process.env, VEX_LISTEN: this.endpoint.replace("http://", "") }, stdio: "ignore" });
     for (let i = 0; i < 30; i++) { if (await this.healthy()) return; await new Promise((r) => setTimeout(r, 50)); }
     throw new Error("vexd failed to become healthy");

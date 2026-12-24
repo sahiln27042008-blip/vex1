@@ -43,6 +43,12 @@ TotalAccountedSpend ==
 InFlightCount(k) ==
     Cardinality({m \in inFlight : m.key = k})
 
+\* VEX v1 Hardening Refinement Note:
+\* 1. Group-Commit WAL: Multiple concurrent `Reserve` transitions batch their `fdatasync`,
+\*    preserving the pre-dispatch durability invariant (no `k` enters `inFlight` before batch sync).
+\* 2. Per-Actor Escrow Sub-Pools: `actorEscrow[a] <= MaxActorEscrow` is a strict tightening
+\*    of `TotalAccountedSpend <= BudgetCap`, preserving `HardBudgetCeiling`.
+
 Init ==
     /\ epoch = 0
     /\ ledger = [k \in Keys |-> "Init"]

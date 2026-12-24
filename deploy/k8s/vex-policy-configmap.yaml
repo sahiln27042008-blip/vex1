@@ -9,6 +9,8 @@ data:
     {
       "max_cost_per_call": 5000,
       "max_mutations_per_root": 50,
+      "max_actor_escrow": 15000,
       "allowed_hosts": ["api.stripe.com", "api.openai.com", "api.hubapi.com"],
-      "allowed_methods": ["GET", "POST", "PUT", "PATCH"]
+      "allowed_methods": ["GET", "POST", "PUT", "PATCH"],
+      "definitive_4xx_statuses": [400, 401, 403, 404, 405, 413, 422]
     }

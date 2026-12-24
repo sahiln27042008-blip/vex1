@@ -1,9 +1,20 @@
-"""VEX Python Thin Adapter — auto-spawns vexd or connects to VEX_URL + LangChain/CrewAI drop-in."""
-import os, subprocess, time, urllib.request
+"""VEX Python Thin Adapter — auto-spawns vexd or connects to VEX_URL (http:// or unix://) + LangChain/CrewAI drop-in."""
+import hashlib, http.client, os, socket, subprocess, time, urllib.request
+
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, sock_path, timeout=15):
+        super().__init__("localhost", timeout=timeout)
+        self._sock_path = sock_path
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self._sock_path)
 
 class VexGate:
     def __init__(self, endpoint=None, root_id="root", epoch=0, bin_path="vexd", auto_spawn=True):
-        self.endpoint = (endpoint or os.environ.get("VEX_URL", "http://127.0.0.1:4100")).rstrip("/")
+        raw = (endpoint or os.environ.get("VEX_URL", "http://127.0.0.1:4100")).rstrip("/")
+        self.unix_sock = raw[len("unix://"):] if raw.startswith("unix://") else None
+        self.endpoint = "http://localhost" if self.unix_sock else raw
         self.root_id, self.epoch, self._proc = root_id, epoch, None
         if auto_spawn and not endpoint and "VEX_URL" not in os.environ and not self._healthy():
             env = {**os.environ, "VEX_LISTEN": self.endpoint.replace("http://", "")}
@@ -14,6 +25,9 @@ class VexGate:
 
     def _healthy(self):
         try:
+            if self.unix_sock:
+                c = _UnixHTTPConnection(self.unix_sock, timeout=0.3); c.request("GET", "/_vex/health")
+                return c.getresponse().status == 200
             with urllib.request.urlopen(f"{self.endpoint}/_vex/health", timeout=0.3) as r: return r.status == 200
         except Exception: return False
 
@@ -22,6 +36,9 @@ class VexGate:
                 "X-VEX-Epoch": str(self.epoch), "X-VEX-MaxCost": str(max_cost), "X-VEX-RootId": self.root_id}
         if deadline_ms is not None: hdrs["X-VEX-Deadline-Ms"] = str(deadline_ms)
         if coalesce: hdrs["X-VEX-Coalesce"] = "true"
+        if self.unix_sock:
+            c = _UnixHTTPConnection(self.unix_sock, timeout=15); c.request(method, path, body=body, headers=hdrs)
+            r = c.getresponse(); return r.status, r.read()
         req = urllib.request.Request(f"{self.endpoint}{path}", data=body, headers=hdrs, method=method)
         with urllib.request.urlopen(req, timeout=15) as r: return r.status, r.read()
 
@@ -53,3 +70,14 @@ def verify_receipt(receipt: dict, prev_hash: str = None) -> tuple[bool, str]:
     ])
     h = hashlib.sha256(payload.encode()).hexdigest()
     return True, h
+
+
+def verify_merkle_proof(proof: dict) -> bool:
+    """Verify SHA-256 Merkle inclusion path from leaf_hash to batch_root."""
+    cur = bytes.fromhex(proof["leaf_hash"])
+    idx = int(proof["leaf_index"])
+    for sib_hex in proof.get("audit_path", []):
+        sib = bytes.fromhex(sib_hex)
+        cur = hashlib.sha256(cur + sib if idx % 2 == 0 else sib + cur).digest()
+        idx //= 2
+    return cur.hex() == proof["batch_root"]

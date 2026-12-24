@@ -3,6 +3,8 @@ package vex
 
 import (
 	"bytes"
+	"context"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -15,6 +17,7 @@ import (
 type Gate struct {
 	Endpoint, RootID string
 	Epoch            uint64
+	Client           *http.Client
 	cmd              *exec.Cmd
 	seq              atomic.Uint64
 }
@@ -23,14 +26,28 @@ func Start(endpoint, rootID, binPath string, epoch uint64) (*Gate, error) {
 	if endpoint == "" {
 		if env := os.Getenv("VEX_URL"); env != "" { endpoint = env } else { endpoint = "http://127.0.0.1:4100" }
 	}
-	g := &Gate{Endpoint: strings.TrimRight(endpoint, "/"), RootID: rootID, Epoch: epoch}
-	if os.Getenv("VEX_URL") == "" {
-		if _, err := http.Get(g.Endpoint + "/_vex/health"); err != nil {
+	endpoint = strings.TrimRight(endpoint, "/")
+	client := http.DefaultClient
+	baseURL := endpoint
+	if strings.HasPrefix(endpoint, "unix://") {
+		sockPath := strings.TrimPrefix(endpoint, "unix://")
+		baseURL = "http://unix"
+		client = &http.Client{
+			Transport: &http.Transport{
+				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					return (&net.Dialer{}).DialContext(ctx, "unix", sockPath)
+				},
+			},
+		}
+	}
+	g := &Gate{Endpoint: baseURL, RootID: rootID, Epoch: epoch, Client: client}
+	if os.Getenv("VEX_URL") == "" && !strings.HasPrefix(endpoint, "unix://") {
+		if _, err := g.Client.Get(g.Endpoint + "/_vex/health"); err != nil {
 			g.cmd = exec.Command(binPath)
 			g.cmd.Env = append(os.Environ(), "VEX_LISTEN="+strings.TrimPrefix(g.Endpoint, "http://"))
 			if err := g.cmd.Start(); err != nil { return nil, err }
 			for i := 0; i < 30; i++ {
-				if r, err := http.Get(g.Endpoint + "/_vex/health"); err == nil && r.StatusCode == 200 { _ = r.Body.Close(); break }
+				if r, err := g.Client.Get(g.Endpoint + "/_vex/health"); err == nil && r.StatusCode == 200 { _ = r.Body.Close(); break }
 				time.Sleep(50 * time.Millisecond)
 			}
 		}
@@ -45,6 +62,9 @@ func (g *Gate) Call(method, path, trigger, resource, action string, maxCost uint
 		"X-VEX-Trigger": trigger, "X-VEX-Resource": resource, "X-VEX-Action": action,
 		"X-VEX-Epoch": strconv.FormatUint(g.Epoch, 10), "X-VEX-MaxCost": strconv.FormatUint(maxCost, 10), "X-VEX-RootId": g.RootID,
 	} { req.Header.Set(k, v) }
+	if g.Client != nil {
+		return g.Client.Do(req)
+	}
 	return http.DefaultClient.Do(req)
 }
 

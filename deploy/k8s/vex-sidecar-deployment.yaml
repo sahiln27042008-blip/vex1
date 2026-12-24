@@ -15,22 +15,34 @@ spec:
         app: vex-agent
         vex.protocol/one-door: "enforced"
     spec:
+      terminationGracePeriodSeconds: 15
       containers:
         - name: agent
           image: python:3.11-alpine
           command: ["python", "-u", "/app/agent.py"]
           env:
+            # TCP loopback (default) or UDS unix:///var/run/vex/vexd.sock
             - name: VEX_URL
               value: "http://127.0.0.1:4100"
             - name: HTTP_PROXY
               value: "http://127.0.0.1:4100"
             - name: HTTPS_PROXY
               value: "http://127.0.0.1:4100"
+          volumeMounts:
+            - name: vex-sock-vol
+              mountPath: /var/run/vex
         - name: vexd
           image: vexd:latest
           args:
             - "--policy=/etc/vex/policy.json"
             - "--deadman-ttl=60s"
+            - "--wal-batch-size=64"
+            - "--wal-batch-window=350us"
+            - "--wal-compact-bytes=33554432"
+            - "--max-canonical-body-bytes=65536"
+            - "--attest-mode=sync"
+            # Optional UDS listener (uncomment to serve over Unix socket instead of TCP):
+            # - "--listen-unix=/var/run/vex/vexd.sock"
           env:
             - name: VEX_LISTEN
               value: "127.0.0.1:4100"
@@ -46,15 +58,30 @@ spec:
               readOnly: true
             - name: vex-wal-vol
               mountPath: /var/lib/vex
+            - name: vex-sock-vol
+              mountPath: /var/run/vex
+          lifecycle:
+            preStop:
+              exec:
+                # Allow in-flight requests to drain & group-commit WAL batch to flush cleanly
+                command: ["sh", "-c", "sleep 2"]
           livenessProbe:
             httpGet:
               path: /_vex/health
               port: 4100
             initialDelaySeconds: 2
             periodSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /_vex/health
+              port: 4100
+            initialDelaySeconds: 1
+            periodSeconds: 3
       volumes:
         - name: vex-policy-vol
           configMap:
             name: vex-policy
         - name: vex-wal-vol
+          emptyDir: {}
+        - name: vex-sock-vol
           emptyDir: {}

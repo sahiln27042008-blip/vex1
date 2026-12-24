@@ -1,4 +1,4 @@
- vimport OpenAI from "openai";
+import OpenAI from "openai";
 import * as mcpPkg from "@modelcontextprotocol/sdk/client/index.js";
 import { VexGate, createVexFetch } from "../../../sdks/typescript/vex.ts";
 import fs from "node:fs";

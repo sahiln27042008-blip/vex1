@@ -237,10 +237,13 @@ func (al *AdaptiveLimiter) Limit(host string) int {
 // --- Primitive 10: Hard Blast-Radius & Policy Enforcer ---
 
 type Policy struct {
-	MaxCostPerCall      uint64   `json:"max_cost_per_call"`
-	MaxMutationsPerRoot int      `json:"max_mutations_per_root"`
-	AllowedHosts        []string `json:"allowed_hosts"`
-	AllowedMethods      []string `json:"allowed_methods"`
+	MaxCostPerCall        uint64   `json:"max_cost_per_call"`
+	MaxMutationsPerRoot   int      `json:"max_mutations_per_root"`
+	MaxActorEscrow        uint64   `json:"max_actor_escrow"`
+	AllowedHosts          []string `json:"allowed_hosts"`
+	AllowedMethods        []string `json:"allowed_methods"`
+	ReconcileEndpoints    []string `json:"reconcile_endpoints"`
+	Definitive4xxStatuses []int    `json:"definitive_4xx_statuses"`
 }
 
 type PolicyEnforcer struct {
@@ -311,4 +314,23 @@ func (pe *PolicyEnforcer) Check(rootID, host, method string, maxCost uint64) str
 		pe.mu.Unlock()
 	}
 	return ""
+}
+
+func (pe *PolicyEnforcer) IsDefinitive4xx(status int) bool {
+	if pe != nil && pe.policy != nil && len(pe.policy.Definitive4xxStatuses) > 0 {
+		for _, s := range pe.policy.Definitive4xxStatuses {
+			if s == status {
+				return true
+			}
+		}
+		return false
+	}
+	switch status {
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
+		http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusRequestEntityTooLarge,
+		http.StatusUnprocessableEntity:
+		return true
+	default:
+		return false
+	}
 }
