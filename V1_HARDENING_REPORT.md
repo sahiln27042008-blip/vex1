@@ -1,4 +1,4 @@
-# VEX v1 Hardening & De-Bottlenecking Report
+ # VEX v1 Hardening & De-Bottlenecking Report
 
 **Branch:** `perf/v1-hardening` (branched from `v1.0.0-rc1`)  
 **Binary Size (`CGO_ENABLED=0 GOOS=linux GOARCH=amd64 -ldflags="-s -w"`):** `7,458,976` bytes (`7.11 MB`)  

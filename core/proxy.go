@@ -13,11 +13,20 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/vex-protocol/vexd/pkg/gate"
+	"github.com/vex-protocol/vexd/pkg/homeostasis"
+	"github.com/vex-protocol/vexd/pkg/mesh"
+	"github.com/vex-protocol/vexd/pkg/receipt"
+	"github.com/vex-protocol/vexd/pkg/recovery"
+	"github.com/vex-protocol/vexd/pkg/zone"
 )
 
 const (
 	HeaderTrigger           = "X-VEX-Trigger"
+	HeaderTriggerID         = "X-VEX-Trigger-Id"
 	HeaderResource          = "X-VEX-Resource"
+	HeaderResourceID        = "X-VEX-Resource-Id"
 	HeaderAction            = "X-VEX-Action"
 	HeaderEpoch             = "X-VEX-Epoch"
 	HeaderMaxCost           = "X-VEX-MaxCost"
@@ -36,6 +45,12 @@ const (
 	HeaderReceiptHash       = "X-VEX-Receipt-Hash"
 	HeaderReceiptSig        = "X-VEX-Receipt-Sig"
 	HeaderReceiptSeq        = "X-VEX-Receipt-Seq"
+	HeaderReceiptHead       = "X-VEX-Receipt-Head"
+	HeaderPriorityRing      = "X-VEX-Priority-Ring"
+	HeaderZone              = "X-VEX-Zone"
+	HeaderZoneLoad          = "X-VEX-Zone-Load"
+	HeaderLeaseTTL          = "X-VEX-Lease-TTL"
+	HeaderClaimCheck        = "X-VEX-Claim-Check"
 )
 
 type Proxy struct {
@@ -55,6 +70,15 @@ type Proxy struct {
 	Logger                *AsyncLogger
 	Reconciler            *Reconciler
 	MaxCanonicalBodyBytes int
+
+	// VEX2 Multi-Node Verified Control Plane modules
+	Alphabet    *gate.AlphabetEnforcer
+	Zones       *zone.Manager
+	Homeostasis *homeostasis.Engine
+	Mesh        *mesh.ControlPlane
+	Leases      *recovery.ZeroHoldLeases
+	ClaimChecks *recovery.ClaimCheckStore
+	Auditor     *receipt.AsyncAuditor
 }
 
 func NewProxy(engine *Engine, defaultUpstream string, opts ...func(*Proxy)) *Proxy {
@@ -161,6 +185,30 @@ func WithAdaptiveLimiter(initCap, minLimit, maxLimit float64) func(*Proxy) {
 	}
 }
 
+func WithAlphabet(a *gate.AlphabetEnforcer) func(*Proxy) {
+	return func(p *Proxy) { p.Alphabet = a }
+}
+
+func WithZoneManager(z *zone.Manager) func(*Proxy) {
+	return func(p *Proxy) { p.Zones = z }
+}
+
+func WithHomeostasis(h *homeostasis.Engine) func(*Proxy) {
+	return func(p *Proxy) { p.Homeostasis = h }
+}
+
+func WithMeshControlPlane(m *mesh.ControlPlane) func(*Proxy) {
+	return func(p *Proxy) { p.Mesh = m }
+}
+
+func WithClaimCheckStore(c *recovery.ClaimCheckStore) func(*Proxy) {
+	return func(p *Proxy) { p.ClaimChecks = c }
+}
+
+func WithAsyncAuditor(a *receipt.AsyncAuditor) func(*Proxy) {
+	return func(p *Proxy) { p.Auditor = a }
+}
+
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/_vex/health" || r.URL.Path == "/vex/health":
@@ -170,6 +218,12 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, p.Engine.Stats())
 		return
 	case r.URL.Path == "/_vex/metrics" || r.URL.Path == "/vex/metrics":
+		p.serveMetrics(w, r)
+		return
+	case r.URL.Path == "/metrics":
+		q := r.URL.Query()
+		q.Set("format", "prom")
+		r.URL.RawQuery = q.Encode()
 		p.serveMetrics(w, r)
 		return
 	case r.URL.Path == "/vex/unknown":
@@ -362,7 +416,13 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	trigger := r.Header.Get(HeaderTrigger)
+	if trigger == "" {
+		trigger = r.Header.Get(HeaderTriggerID)
+	}
 	resource := r.Header.Get(HeaderResource)
+	if resource == "" {
+		resource = r.Header.Get(HeaderResourceID)
+	}
 	action := r.Header.Get(HeaderAction)
 	epochStr := r.Header.Get(HeaderEpoch)
 	maxCostStr := r.Header.Get(HeaderMaxCost)
@@ -371,6 +431,52 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if trigger == "" || resource == "" || action == "" || epochStr == "" || maxCostStr == "" || rootID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing required X-VEX-* narrow-waist headers"})
 		return
+	}
+
+	reqEpoch, err := strconv.ParseUint(epochStr, 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid X-VEX-Epoch"})
+		return
+	}
+
+	// VEX2 Layer D: O(1) atomic stale-epoch edge filter + passive monotonic lease check.
+	if p.Mesh != nil {
+		curEp, ok := p.Mesh.CheckEpoch(reqEpoch, true)
+		w.Header().Set(HeaderEpoch, strconv.FormatUint(curEp, 10))
+		if !ok {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "stale epoch rejected at mesh edge"})
+			return
+		}
+		if isolated, remMs := p.Mesh.CheckLeasePassive(); isolated {
+			w.Header().Set("X-VEX-DeadMan-Isolated", "true")
+			w.Header().Set(HeaderLeaseTTL, "0")
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "mesh passive witness lease expired"})
+			return
+		} else if remMs >= 0 {
+			w.Header().Set(HeaderLeaseTTL, strconv.FormatInt(remMs, 10))
+		}
+		if head := p.Mesh.ReceiptHead(); head != "" {
+			w.Header().Set(HeaderReceiptHead, head)
+		}
+	}
+
+	// VEX2 Layer B: Zonal Segregation + 4-Tier Priority-Ring admission.
+	zoneName := r.Header.Get(HeaderZone)
+	if zoneName == "" {
+		zoneName = targetHost
+	}
+	if p.Zones != nil {
+		ring := zone.ClassifyRing(r.URL.Path, r.Header.Get(HeaderPriorityRing), maxCostStr != "")
+		allowed, retryAfter, zoneLoad, relZone := p.Zones.Admit(zoneName, ring)
+		if !allowed {
+			zone.WriteShedResponse(w, retryAfter, zoneLoad)
+			return
+		}
+		if zoneLoad != "" {
+			w.Header().Set(HeaderZoneLoad, zoneLoad)
+		}
+		zoneStart := time.Now()
+		defer relZone(time.Since(zoneStart), true)
 	}
 
 	actorID := r.Header.Get(HeaderActorID)
@@ -405,11 +511,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	reqEpoch, err := strconv.ParseUint(epochStr, 10, 64)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid X-VEX-Epoch"})
-		return
-	}
+	// reqEpoch already parsed above; keep variable in scope.
 	maxCost, err := strconv.ParseUint(maxCostStr, 10, 64)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid X-VEX-MaxCost"})
@@ -436,6 +538,26 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// VEX2 Layer C: Generalized Activator-Inhibitor Homeostasis (4 loops).
+	if p.Homeostasis != nil {
+		if code, msg := p.Homeostasis.AllowActorAndRetry(actorID, isRetry); code != 0 {
+			writeJSON(w, code, map[string]string{"error": msg})
+			return
+		}
+		if code, msg := p.Homeostasis.CheckSpendVelocity(zoneName, maxCost); code != 0 {
+			writeJSON(w, code, map[string]string{"error": msg})
+			return
+		}
+		if code, msg := p.Homeostasis.CheckMutationEscalation(rootID, r.Method); code != 0 {
+			writeJSON(w, code, map[string]string{"error": msg})
+			return
+		}
+		if code, msg := p.Homeostasis.CheckSharedMemoryHygiene(r.URL.Path, r.Method, r.Header); code != 0 {
+			writeJSON(w, code, map[string]string{"error": msg})
+			return
+		}
+	}
+
 	// Primitive 10: Hard blast-radius & policy enforcer.
 	if reason := p.Policy.Check(rootID, targetHost, r.Method, maxCost); reason != "" {
 		p.Karta.RecordFault(actorID, 1.5)
@@ -456,6 +578,17 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if len(bodyBytes) > 0 {
 			bodySum = ComputeBodyDigest(bodyBytes, p.MaxCanonicalBodyBytes)
 			hasBody = bodySum != ([32]byte{})
+		}
+	}
+
+	// VEX2 Layer A: Canonical Action Alphabet ("0 & Infinite Tools" containment).
+	if p.Alphabet != nil {
+		if code, msg := p.Alphabet.Check(r.Method, targetHost, action, rootID, bodyBytes); code != 0 {
+			if p.Homeostasis != nil {
+				p.Homeostasis.ObserveOutcome(actorID, code)
+			}
+			writeJSON(w, code, map[string]string{"error": msg})
+			return
 		}
 	}
 
@@ -643,6 +776,15 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		rcpt, rhash := p.Attestor.Mint(intentKey, trigger, resource, action, reqEpoch, StatusCommitted, maxCost, actualCost)
 		p.Engine.SetReceiptTip(rcpt.Seq, rhash)
+		if p.Mesh != nil {
+			p.Mesh.SetReceiptHead(rhash)
+		}
+		if p.Auditor != nil {
+			p.Auditor.Emit(receipt.AuditEvent{
+				Seq: rcpt.Seq, ReceiptHash: rhash, Signature: rcpt.SignatureHex,
+				IntentKey: intentKey, Status: string(StatusCommitted), Epoch: reqEpoch, Cost: actualCost,
+			})
+		}
 		copyHeaders(w.Header(), resp.Header)
 		w.Header().Set("X-VEX-Intent-Key", intentKey)
 		w.Header().Set(HeaderReceiptHash, rhash)

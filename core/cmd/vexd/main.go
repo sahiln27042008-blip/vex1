@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/hex"
+	"encoding/json"
 	"flag"
 	"log"
 	"net"
@@ -15,6 +16,12 @@ import (
 	"time"
 
 	"github.com/vex-protocol/vexd"
+	"github.com/vex-protocol/vexd/pkg/gate"
+	"github.com/vex-protocol/vexd/pkg/homeostasis"
+	"github.com/vex-protocol/vexd/pkg/mesh"
+	"github.com/vex-protocol/vexd/pkg/receipt"
+	"github.com/vex-protocol/vexd/pkg/recovery"
+	"github.com/vex-protocol/vexd/pkg/zone"
 )
 
 func envOr(key, fallback string) string {
@@ -37,6 +44,11 @@ func main() {
 	attestMode := flag.String("attest-mode", envOr("VEX_ATTEST_MODE", "sync"), "attestation mode: sync | merkle")
 	merkleWindow := flag.Duration("merkle-window", 3*time.Millisecond, "merkle batch flush window")
 	merkleBatchSize := flag.Int("merkle-batch-size", 256, "merkle batch max leaves")
+	vex2Zones := flag.Bool("vex2-zones", false, "enable VEX2 zonal segregation & priority rings")
+	vex2Homeostasis := flag.Bool("vex2-homeostasis", false, "enable VEX2 4-loop homeostasis")
+	vex2Mesh := flag.Bool("vex2-mesh", false, "enable VEX2 piggybacked epoch & passive lease mesh")
+	vex2Alphabet := flag.String("vex2-alphabet", "", "path to VEX2 canonical action alphabet JSON")
+	vex2ClaimDir := flag.String("vex2-claimcheck-dir", "", "directory for VEX2 Claim-Check offloading")
 	flag.Parse()
 
 	listenAddr := envOr("VEX_LISTEN", ":4100")
@@ -79,6 +91,36 @@ func main() {
 			opts = append(opts, vexd.WithCoordPubKey(ed25519.PublicKey(raw)))
 		}
 	}
+	if *vex2Zones {
+		opts = append(opts, vexd.WithZoneManager(zone.NewManager(zone.Config{})))
+	}
+	if *vex2Homeostasis {
+		opts = append(opts, vexd.WithHomeostasis(homeostasis.NewEngine(homeostasis.Config{})))
+	}
+	if *vex2Mesh {
+		opts = append(opts, vexd.WithMeshControlPlane(mesh.NewControlPlane(engine.CurrentEpoch(), *deadmanTTLFlag, func(ep uint64, reason string) {
+			_ = engine.BumpEpochPartition()
+		})))
+	}
+	if *vex2Alphabet != "" {
+		raw, err := os.ReadFile(*vex2Alphabet)
+		if err != nil {
+			log.Fatalf("read vex2 alphabet %q: %v", *vex2Alphabet, err)
+		}
+		var cfg gate.AlphabetConfig
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			log.Fatalf("parse vex2 alphabet %q: %v", *vex2Alphabet, err)
+		}
+		opts = append(opts, vexd.WithAlphabet(gate.NewAlphabetEnforcer(cfg)))
+	}
+	if *vex2ClaimDir != "" {
+		cc, err := recovery.NewClaimCheckStore(*vex2ClaimDir, 64*1024)
+		if err != nil {
+			log.Fatalf("init claimcheck store: %v", err)
+		}
+		opts = append(opts, vexd.WithClaimCheckStore(cc))
+	}
+	opts = append(opts, vexd.WithAsyncAuditor(receipt.NewAsyncAuditor(1024)))
 	proxy := vexd.NewProxy(engine, upstreamURL, opts...)
 
 	var ln net.Listener
