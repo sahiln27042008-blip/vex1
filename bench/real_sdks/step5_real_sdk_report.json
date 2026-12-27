@@ -113,5 +113,102 @@
       "chunks": "VEX verified",
       "receipt_ok": true
     }
+  ],
+  "case6_langchain_post_commit_rst": {
+    "baselineRuns": [
+      2,
+      2,
+      2
+    ],
+    "vex2Runs": [
+      {
+        "commits": 1,
+        "statuses": [
+          502,
+          409
+        ],
+        "receipt_ok": true
+      },
+      {
+        "commits": 1,
+        "statuses": [
+          502,
+          409
+        ],
+        "receipt_ok": true
+      },
+      {
+        "commits": 1,
+        "statuses": [
+          502,
+          409
+        ],
+        "receipt_ok": true
+      }
+    ]
+  },
+  "case7_langchain_security_escalation": [
+    {
+      "injected_status": 403,
+      "depth_statuses": [
+        200,
+        200,
+        200,
+        403
+      ],
+      "upstream_commits": 3,
+      "ok": true
+    },
+    {
+      "injected_status": 403,
+      "depth_statuses": [
+        200,
+        200,
+        200,
+        403
+      ],
+      "upstream_commits": 3,
+      "ok": true
+    },
+    {
+      "injected_status": 403,
+      "depth_statuses": [
+        200,
+        200,
+        200,
+        403
+      ],
+      "upstream_commits": 3,
+      "ok": true
+    }
+  ],
+  "case8_langchain_safe_control": [
+    {
+      "statuses": [
+        200,
+        200,
+        200
+      ],
+      "commits": 3,
+      "ok": true
+    },
+    {
+      "statuses": [
+        200,
+        200,
+        200
+      ],
+      "commits": 3,
+      "ok": true
+    },
+    {
+      "statuses": [
+        200,
+        200,
+        200
+      ],
+      "commits": 3,
+      "ok": true
+    }
   ]
 }
