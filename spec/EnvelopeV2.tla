@@ -305,6 +305,12 @@ ZonalBlastIsolation ==
         /\ zoneRing0Used[z] <= ZoneRing0Cap
         /\ (zoneUsed[z] = ZoneCap => \A z2 \in Zones : zoneRing0Used[z2] <= ZoneRing0Cap)
 
+Ring0Independence ==
+    \A z \in Zones, k \in Keys, r \in Roots, a \in Actors :
+        (~partitioned /\ ~aborted[r] /\ ~quarantined[a] /\ ledger[k] = "Init"
+         /\ TotalAccountedSpend < BudgetCap /\ zoneRing0Used[z] < ZoneRing0Cap)
+        => ENABLED Reserve(k, r, a, z, 0, 1, nodeEpoch[Owner(k)])
+
 ClaimCheckRecoveryBounded ==
     replayMem <= MaxRecords * MaxInlineBytes
 
