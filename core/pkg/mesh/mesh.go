@@ -108,15 +108,14 @@ func (cp *ControlPlane) ObserveEpoch(observed uint64) uint64 {
 	}
 }
 
-// CheckEpoch performs an O(1) stale-epoch edge filter.
+// CheckEpoch performs an O(1) stale-epoch edge filter on incoming agent requests.
 // Returns (currentEpoch, ok). If ok == false, packet epoch < localEpoch.
+// Untrusted agent requests NEVER advance localEpoch; only trusted peer responses
+// or Witness quorum updates may call ObserveEpoch.
 func (cp *ControlPlane) CheckEpoch(pktEpoch uint64, hasEpoch bool) (uint64, bool) {
 	cur := cp.localEpoch.Load()
 	if hasEpoch && pktEpoch < cur {
 		return cur, false
-	}
-	if hasEpoch && pktEpoch > cur {
-		cur = cp.ObserveEpoch(pktEpoch)
 	}
 	return cur, true
 }

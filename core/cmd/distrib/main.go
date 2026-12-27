@@ -461,42 +461,30 @@ func runMultiInstanceMesh() suiteResult {
 	podA := httptest.NewServer(prxA)
 	defer podA.Close()
 
-	engB, prxB, _, _ := newHarnessProxy(tdirB, up.URL, 0, 64)
+	// Pod B routes to Pod A as its upstream peer and starts at epoch 0
+	engB, prxB, _, _ := newHarnessProxy(tdirB, podA.URL, 0, 64)
 	defer prxB.Close()
-	defer engB.Close() // Pod B starts at epoch 0
+	defer engB.Close()
 	podB := httptest.NewServer(prxB)
 	defer podB.Close()
 
-	// Step 1: Call Pod A at epoch 3 -> Pod A returns piggybacked X-VEX-Epoch: 3
-	reqA, _ := http.NewRequest("POST", podA.URL+"/v1/charges", bytes.NewReader([]byte(`{"amount":10,"currency":"usd"}`)))
-	reqA.Header.Set("X-VEX-Trigger-Id", "mesh-podA-1")
-	reqA.Header.Set("X-VEX-Resource-Id", "acct-1")
-	reqA.Header.Set("X-VEX-Action", "charge")
-	reqA.Header.Set("X-VEX-Epoch", "3")
-	reqA.Header.Set("X-VEX-MaxCost", "10")
-	reqA.Header.Set("X-VEX-RootId", "root-mesh")
-	respA, err := http.DefaultClient.Do(reqA)
+	// Step 1: Untrusted agent sends X-VEX-Epoch: 999999 to Pod B -> must NOT advance Pod B's localEpoch (stays 0)
+	reqPoison, _ := http.NewRequest("POST", podB.URL+"/v1/charges", bytes.NewReader([]byte(`{"amount":10,"currency":"usd"}`)))
+	reqPoison.Header.Set("X-VEX-Trigger-Id", "mesh-poison-1")
+	reqPoison.Header.Set("X-VEX-Resource-Id", "acct-1")
+	reqPoison.Header.Set("X-VEX-Action", "charge")
+	reqPoison.Header.Set("X-VEX-Epoch", "999999")
+	reqPoison.Header.Set("X-VEX-MaxCost", "10")
+	reqPoison.Header.Set("X-VEX-RootId", "root-mesh")
+	respPoison, err := http.DefaultClient.Do(reqPoison)
 	if err != nil {
 		return suiteResult{Name: "MULTI_MESH", Passed: false, Detail: err.Error()}
 	}
-	piggy := mesh.ReadPiggybacked(respA.Header)
-	respA.Body.Close()
+	piggy := mesh.ReadPiggybacked(respPoison.Header)
+	respPoison.Body.Close()
 
-	// Step 2: Forward piggybacked epoch from Pod A to Pod B -> Pod B learns epoch 3
-	reqB1, _ := http.NewRequest("POST", podB.URL+"/v1/charges", bytes.NewReader([]byte(`{"amount":10,"currency":"usd"}`)))
-	reqB1.Header.Set("X-VEX-Trigger-Id", "mesh-podB-1")
-	reqB1.Header.Set("X-VEX-Resource-Id", "acct-1")
-	reqB1.Header.Set("X-VEX-Action", "charge")
-	reqB1.Header.Set("X-VEX-Epoch", fmt.Sprintf("%d", piggy.Epoch))
-	reqB1.Header.Set("X-VEX-MaxCost", "10")
-	reqB1.Header.Set("X-VEX-RootId", "root-mesh")
-	respB1, err := http.DefaultClient.Do(reqB1)
-	if err != nil {
-		return suiteResult{Name: "MULTI_MESH", Passed: false, Detail: err.Error()}
-	}
-	respB1.Body.Close()
-
-	// Step 3: Stale-epoch request (epoch 2 < 3) arrives at Pod B -> rejected in O(1) with 409, 0 upstream hits
+	// Step 2: Pod B received Pod A's piggybacked response header X-VEX-Epoch: 3, so Pod B's localEpoch is now 3 (NOT 999999!)
+	// Stale-epoch request (epoch 2 < 3) arrives at Pod B -> rejected in O(1) with 409, 0 upstream hits
 	reqBStale, _ := http.NewRequest("POST", podB.URL+"/v1/charges", bytes.NewReader([]byte(`{"amount":10,"currency":"usd"}`)))
 	reqBStale.Header.Set("X-VEX-Trigger-Id", "mesh-podB-stale")
 	reqBStale.Header.Set("X-VEX-Resource-Id", "acct-1")
@@ -511,7 +499,7 @@ func runMultiInstanceMesh() suiteResult {
 	staleStatus := respBStale.StatusCode
 	respBStale.Body.Close()
 
-	ok := piggy.Epoch == 3 && prxB.Mesh.LocalEpoch() == 3 && staleStatus == http.StatusConflict && upstreamHits.Load() == 2
+	ok := piggy.Epoch == 3 && prxB.Mesh.LocalEpoch() == 3 && staleStatus == http.StatusConflict && upstreamHits.Load() == 1
 	return suiteResult{
 		Name:   "MULTI_MESH",
 		Passed: ok,

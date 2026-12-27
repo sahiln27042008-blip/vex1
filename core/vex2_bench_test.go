@@ -271,3 +271,35 @@ func BenchmarkVEX2HotPathBreakdown(b *testing.B) {
 		}
 	})
 }
+
+// TestAgentCannotPoisonMeshEpoch proves an untrusted agent carrying X-VEX-Epoch: 999999
+// cannot advance vexd's localEpoch; only trusted peer responses / Witness updates may do so.
+func TestAgentCannotPoisonMeshEpoch(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer up.Close()
+
+	eng, prx := newVEX2BenchProxy(t.TempDir(), up.URL)
+	defer prx.Close()
+	defer eng.Close()
+	prx.Mesh.ObserveEpoch(1)
+
+	req := httptest.NewRequest(http.MethodPost, "/op", bytes.NewReader([]byte(`{"amount":1}`)))
+	req.Header.Set(HeaderTriggerID, "poison-1")
+	req.Header.Set(HeaderResourceID, "acct:1")
+	req.Header.Set(HeaderAction, "op")
+	req.Header.Set(HeaderEpoch, "999999")
+	req.Header.Set(HeaderMaxCost, "1")
+	req.Header.Set(HeaderRootID, "root-poison")
+	rec := httptest.NewRecorder()
+	prx.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	if got := prx.Mesh.LocalEpoch(); got != 1 {
+		t.Fatalf("epoch poisoning! expected localEpoch=1, got %d", got)
+	}
+}

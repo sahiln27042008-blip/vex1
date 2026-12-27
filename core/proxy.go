@@ -618,6 +618,16 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return CoalescedResponse{Err: err}
 			}
 			defer resp.Body.Close()
+
+	// Trusted peer response path: learn higher epoch piggybacked from upstream peer response.
+	if p.Mesh != nil {
+		if rawEp := resp.Header.Get(HeaderEpoch); rawEp != "" {
+			if peerEp, perr := strconv.ParseUint(rawEp, 10, 64); perr == nil {
+				newEp := p.Mesh.ObserveEpoch(peerEp)
+				w.Header().Set(HeaderEpoch, strconv.FormatUint(newEp, 10))
+			}
+		}
+	}
 			rb, _ := io.ReadAll(resp.Body)
 			hdr := make(http.Header)
 			copyHeaders(hdr, resp.Header)
@@ -715,6 +725,16 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
+
+	// Trusted peer response path: learn higher epoch piggybacked from upstream peer response.
+	if p.Mesh != nil {
+		if rawEp := resp.Header.Get(HeaderEpoch); rawEp != "" {
+			if peerEp, perr := strconv.ParseUint(rawEp, 10, 64); perr == nil {
+				newEp := p.Mesh.ObserveEpoch(peerEp)
+				w.Header().Set(HeaderEpoch, strconv.FormatUint(newEp, 10))
+			}
+		}
+	}
 
 	// Definitive 4xx rejection: transition Escrow -> Aborted and release reserved budget immediately.
 	if resp.StatusCode >= 400 && resp.StatusCode < 500 && p.Policy.IsDefinitive4xx(resp.StatusCode) {
@@ -843,6 +863,16 @@ func (p *Proxy) handleTier0Read(w http.ResponseWriter, r *http.Request, ctx cont
 			return CoalescedResponse{Err: err}
 		}
 		defer resp.Body.Close()
+
+	// Trusted peer response path: learn higher epoch piggybacked from upstream peer response.
+	if p.Mesh != nil {
+		if rawEp := resp.Header.Get(HeaderEpoch); rawEp != "" {
+			if peerEp, perr := strconv.ParseUint(rawEp, 10, 64); perr == nil {
+				newEp := p.Mesh.ObserveEpoch(peerEp)
+				w.Header().Set(HeaderEpoch, strconv.FormatUint(newEp, 10))
+			}
+		}
+	}
 		rb, _ := io.ReadAll(resp.Body)
 		hdr := make(http.Header)
 		copyHeaders(hdr, resp.Header)
@@ -891,6 +921,16 @@ func (p *Proxy) handleTier0Read(w http.ResponseWriter, r *http.Request, ctx cont
 		return
 	}
 	defer resp.Body.Close()
+
+	// Trusted peer response path: learn higher epoch piggybacked from upstream peer response.
+	if p.Mesh != nil {
+		if rawEp := resp.Header.Get(HeaderEpoch); rawEp != "" {
+			if peerEp, perr := strconv.ParseUint(rawEp, 10, 64); perr == nil {
+				newEp := p.Mesh.ObserveEpoch(peerEp)
+				w.Header().Set(HeaderEpoch, strconv.FormatUint(newEp, 10))
+			}
+		}
+	}
 
 	if resource != "" {
 		if sh := resp.Header.Get(HeaderStateHash); sh != "" {

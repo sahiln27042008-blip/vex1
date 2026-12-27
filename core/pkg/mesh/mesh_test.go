@@ -16,9 +16,13 @@ func TestPiggybackedEpochFilterAndPassiveLease(t *testing.T) {
 	if _, ok := cp.CheckEpoch(4, true); ok {
 		t.Fatalf("expected stale epoch 4 < 5 to be rejected")
 	}
-	// Current or higher epoch accepted & advances localEpoch monotonically
-	if cur, ok := cp.CheckEpoch(7, true); !ok || cur != 7 {
-		t.Fatalf("expected epoch 7 accepted and observed, got cur=%d ok=%v", cur, ok)
+	// Untrusted higher epoch on CheckEpoch MUST NOT advance localEpoch
+	if cur, ok := cp.CheckEpoch(999999, true); !ok || cur != 5 || cp.LocalEpoch() != 5 {
+		t.Fatalf("expected untrusted CheckEpoch(999999) NOT to advance localEpoch from 5, got cur=%d local=%d", cur, cp.LocalEpoch())
+	}
+	// Only trusted ObserveEpoch advances localEpoch monotonically
+	if cur := cp.ObserveEpoch(7); cur != 7 || cp.LocalEpoch() != 7 {
+		t.Fatalf("expected trusted ObserveEpoch(7) to advance localEpoch to 7, got cur=%d local=%d", cur, cp.LocalEpoch())
 	}
 
 	// Passive lease check before expiry
