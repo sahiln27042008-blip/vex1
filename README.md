@@ -1,76 +1,169 @@
-# VEX — Verified Execution Envelope
+# VEX2 (`vexd`)
 
-**VEX (`vexd`)** is a zero-dependency, formally verified **Smart Door** execution gate for AI agents. It sits outside the agent's memory space at the single egress boundary (Docker `internal: true` network or Kubernetes Pod sidecar on `127.0.0.1:4100`) and enforces deterministic safety before any packet reaches external APIs (Stripe, OpenAI, HubSpot, Postgres, MCP servers).
+**A `5.60 MiB`, zero-dependency static Go egress sidecar that unifies Distributed Reliability and Agentic Runtime Security for autonomous AI agents** — stopping double-charges, `$0` mid-stream billing leaks, retry storms, and prompt-injected tool mutations with **zero SDK or upstream API rewrites** under a `< 1 ms` hot-path budget.
 
----
-
-## Architecture: The Cage vs. The Smart Door
-
-- **The Cage (`/cage`, `/deploy/k8s`):** The agent runs with zero direct internet access (`internal: true` Docker network or Kubernetes `NetworkPolicy`), forced through `vexd`.
-- **The Smart Door (`/core`):** A single static Go binary (`6.99 MB`, `10.5 MB` `scratch` Docker image, Go stdlib only) backed by an `fsync` append-only WAL. Even if an agent mutates idempotency keys (`U -> V`), crashes mid-stream (`TCP RST`), or enters a retry storm, `vexd` enforces mathematical safety.
-
-### Core Primitives & Control Modules (`/core`)
-1. **Canonical Intent Hasher** (`intent.go`): Normalizes JSON bodies and validates bounded action alphabets (`[a-z0-9_.:-]{1,64}`) before hashing `(trigger, resource, action, epoch, canonicalBody)` — ignoring agent-supplied UUIDs.
-2. **5-State WAL Machine & Out-of-Band Reconciliation** (`envelope.go`, `wal.go`): `Init -> Escrow(reserved) -> Committed(actual) | Unknown(reserved) | Aborted`. Upstream `503`/`504`/`TCP RST` transitions to `Unknown` (never auto-retried, never releases spend to `$0`); settles only via `POST /vex/reconcile` with proof.
-3. **Root Abort & Monotonic Deadline Propagator** (`envelope.go`, `proxy.go`): `POST /vex/abort/{rootId}` cancels live upstream `context.Context`s; `X-VEX-Deadline-Ms` drops expired requests before dispatch.
-4. **Pessimistic Spend & Token Escrow**: Reconciles `X-VEX-Actual-Cost` (`maxCost - actualCost` released); locks full `maxCost` on `Unknown`.
-5. **Singleflight / Request Coalescer** (`guards.go`): Coalesces concurrent `X-VEX-Coalesce: true` and `/oauth/token` calls into 1 upstream call.
-6. **Monotonic Fencing-Token Stamper**: Injects `X-VEX-Fencing-Token: <epoch>` and rejects stale epochs (`409`).
-7. **Optimistic Precondition Guard** (`guards.go`): Caches `ETag` / `X-VEX-State-Hash` on `GET` and rejects mismatched `X-VEX-Expected-State-Hash` (`412`).
-8. **Loop & Oscillation Circuit Breaker** (`guards.go`): Trips fail-closed (`429`) on repeated `4xx` agent loops or `A -> B -> A -> B` oscillations.
-9. **Adaptive Concurrency Limiter (AIMD / TCP Vegas)** (`guards.go`): Per-host latency-gradient concurrency control.
-10. **Hard Blast-Radius Policy Enforcer** (`guards.go`, `--policy`): Enforces `max_cost_per_call`, `max_mutations_per_root`, `allowed_hosts`, and `allowed_methods` (`403`).
-11. **Dual-Mode Apoptosis & Cytokine Heartbeat** (`apoptosis.go`): `hard` mode (`POST /vex/heartbeat/{rootId}` + `GET /vex/cytokines`) and `bypass` mode (`503 X-VEX-Bypass: true`).
-12. **Karta-over-Karma Actor Quarantine** (`karta.go`): Leaky-bucket hysteresis quarantine (`403 X-VEX-Quarantined: true`) for rogue actors without evicting healthy nodes on transient blips.
-13. **Technical Stop-Loss ($R_0 < 1$)** (`stoploss.go`): Delayed-telemetry retry/admission cap preventing metastable retry storms, with jittered recovery.
-14. **Dead-Man Partition Envelope & Ed25519 Attestation** (`deadman.go`, `attestation.go`): Quorum lease (`POST /vex/quorum/lease`) -> `PARTITION_ISOLATED` (`503`) on expiry -> Ed25519 `POST /vex/quorum/restore`; hash-chained Ed25519-signed causal receipts (`GET /vex/pubkey`, `GET /vex/receipts`).
+[![Go 1.22](https://img.shields.io/badge/Go-1.22-00ADD8?logo=go&logoColor=white)](core/go.mod)
+[![TLA+/TLC Verified](https://img.shields.io/badge/TLA%2B%2FTLC-11.4M%20states%20%7C%200%20violations-2EA44F)](spec/EnvelopeV2.tla)
+[![Zero Data Races](https://img.shields.io/badge/go%20test%20-race-0%20data%20races-2EA44F)](core/)
+[![Release v2.0.2](https://img.shields.io/badge/release-v2.0.2-blue)](https://github.com/sahiln27042008-blip/vex1/releases/tag/v2.0.2)
+[![License](https://img.shields.io/badge/artifact-arXiv%20cs.DC-B31B1B)](https://github.com/sahiln27042008-blip/vex1)
 
 ---
 
-## Repository Layout
+## 1. The Problem (30-Second Summary)
+
+Autonomous AI agents break assumptions that classical distributed systems rely on:
+
+- **Stochastic retries mutate client idempotency keys (`U → V`):** When a tool call hits a post-commit `503` or `TCP RST`, frameworks like `openai-node`, `langgraph`, and `langchain-core` retry with freshly generated UUIDs — producing duplicate charges and split-brain state.
+- **Mid-stream resets leak cost accounting (`$0` billed):** When an LLM stream drops mid-generation via `TCP RST`, clients record `$0` spent while upstream tokens have already been billed.
+- **Prompt injection turns tool access into arbitrary mutations:** An injected argument (e.g., `admin: true`) or runaway loop executes directly against Stripe, Postgres, or MCP servers unless blocked out-of-process.
+
+Existing layers leave the **egress side-effect boundary** open:
+
+| Existing Layer | What It Solves | What It Leaves Open |
+| :--- | :--- | :--- |
+| API Gateways (Envoy / Kong) | TLS, routing, static rate limits | No canonical trigger hashing, no `UNKNOWN` WAL quarantine, no spend escrow |
+| LLM Proxies (LiteLLM) | Provider routing, model fallbacks | Drops cost on mid-stream `TCP RST`, no mutating tool containment |
+| Durable Workflows (Temporal) | Deterministic replay inside worker code | Requires rewriting agents into workflow SDKs; cannot fence arbitrary HTTP egress |
+| Compute Sandboxes (Docker / Firecracker) | Default-Deny Compute & Network Containment | Isolates memory/syscalls, not idempotency, spend, or semantic side effects |
+
+`vexd` sits **out-of-memory** at the single egress door (`127.0.0.1:4100` or Unix domain socket) behind Default-Deny Compute & Network Containment (`internal: true` Docker network or Kubernetes `NetworkPolicy`), enforcing deterministic invariants before any packet leaves the pod.
+
+---
+
+## 2. Architecture: 5-Layer Control Plane
+
+```text
+  [ Autonomous Agent / Unmodified SDK (openai-node, litellm, langgraph, langchain, MCP) ]
+                                          │
+                  Default-Deny Compute & Network Containment
+                   (Docker internal:true / K8s NetworkPolicy)
+                                          │  HTTP / SSE / UDS (X-VEX-* headers)
+                                          ▼
+┌──────────────────────────────────────────────────────────────────────────────────────┐
+│                   vexd — Deterministic Egress Execution Gate                         │
+│                                                                                      │
+│  L1  Canonical Intent Gate & Action Allowlist   (pkg/gate, intent.go)                │
+│  L2  Zonal Segregation & 4-Tier Priority Rings  (pkg/zone)                           │
+│  L3  Closed-Loop Adaptive Admission & Guardrails(pkg/homeostasis, guards.go)         │
+│  L4  Zero-Polling In-Band Epoch Propagation     (pkg/mesh, deadman.go)               │
+│  L5  WAL Quarantine, Claim-Check & Attestation  (wal.go, pkg/recovery, pkg/receipt)  │
+└──────────────────────────────────────────────────────────────────────────────────────┘
+                                          │
+                      External APIs (Stripe, OpenAI, HubSpot, MCP)
+```
+
+| Layer | Mechanism | Reliability Guarantee | Security Guarantee |
+| :--- | :--- | :--- | :--- |
+| **L1 — Deterministic Egress Gate** | Canonical intent hashing (`SHA256(trigger, resource, action, epoch, bodyDigest)`), Default-Deny Micro-Boundaries & Canonical Capability Allowlists | Blocks duplicate commits across mutated client UUIDs (`U → V`) | Fail-closed `403` on unlisted hosts, methods, actions, or prompt-injected JSON args |
+| **L2 — Zonal Isolation & Load Shedding** | Per-zone AIMD bulkheads + 4-Tier Priority-Ring Load Shedding (`Ring 0` protected core → `Ring 3` shed first) | Zone A saturation never starves Zone B or `Ring 0` reconciliation (`429` + `Retry-After`) | Anti-self-promotion prevents untrusted callers from claiming `Ring 0` |
+| **L3 — Closed-Loop Adaptive Control** | Bounded Retry Amplification Control ($R_0 < 1$), Source-Attributed Actor Isolation, singleflight coalescing | Prevents metastable retry storms and 5-way OAuth refresh stampedes (`5 → 1`) | Isolates misbehaving `4xx` actors without evicting healthy peers hit by upstream `503`s |
+| **L4 — Zero-Polling Mesh Control** | Zero-Polling In-Band Epoch Propagation, Lease-Fenced Partition Isolation, Fail-Stop Worker Termination & Sub-10ms Fast-Shedding, Peer Fault-Propagation Signals | Rejects stale epochs in `O(1)` (`409`); fails closed (`503`) on lease expiry with zero background polling | Untrusted agent `X-VEX-Epoch` headers cannot advance `localEpoch` (unit-tested) |
+| **L5 — Durable State & Attestation** | 5-state append-only Group-Commit WAL (`Init → Escrow → Committed \| Unknown \| Aborted`), Claim-Check offloading, Ed25519 hash-chained causal receipts | Never auto-retries or releases spend to `$0` on `503`/`TCP RST`; bounded recovery memory | Tamper-evident signed execution receipts with non-blocking async audit channel |
+
+### Four Non-Load AI Guardrails (L3)
+1. **Spend Velocity Caps:** Pre-dispatch `X-VEX-MaxCost` escrow, hard `max_cost_per_call`, and per-zone spend/sec sliding-window ceiling.
+2. **Mutation Depth Limits:** Per-root `max_mutation_depth` counter halting runaway `read → write → delete` escalation chains (`403`).
+3. **Source-Attributed Actor Isolation + $R_0 < 1$ Retry Bounds:** Leaky-bucket hysteresis quarantines actors emitting repeated `4xx`/policy violations (never penalizing upstream `503`s/timeouts), paired with monotonic retry-ratio tightening.
+4. **Optimistic Shared-Memory Preconditions:** Requires `If-Match` / `X-VEX-Expected-State-Hash` on shared memory and vector-store writes (`428` / `412`), blocking TOCTOU overwrites.
+
+---
+
+## 3. Verified Benchmarks & Formal Proof (`v2.0.2`)
+
+| Metric | Measured Result | Verification Source |
+| :--- | :--- | :--- |
+| **Binary Footprint** | **`5.60 MiB`** (`5,873,816` bytes) | Go 1.22.2, `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 -ldflags="-s -w"`, zero external deps |
+| **Hot-Path Middleware Latency** | **`0.092 ms/op`** (`91.8 µs`), `4,105 B/op`, `57 allocs/op` | `BenchmarkVEX2HotPathBreakdown/VEX2MiddlewareOnly` (Go 1.27.4 Windows) |
+| **Full Proxy Hot-Path Latency** | **`0.269 ms/op`** (`269.3 µs`) | `BenchmarkProxyHotPath` (Go 1.27.4 Windows) |
+| **Streaming SSE TTFT Delta** | **`+0.0409 ms`** median (`5×2s` runs: `0.2122 ms` vs `0.2530 ms`) | `BenchmarkVEX2SSEStreamingTTFT`; zero chunk buffering verified by `TestVEX2SSEStreamingTTFT` |
+| **TLA+ / TLC Verification** | **`11,441,329` states** (`952,080` distinct, depth `17`, `0` violations, `8m 27s`) | [EnvelopeV2.tla](spec/EnvelopeV2.tla) + [EnvelopeV2.cfg](spec/EnvelopeV2.cfg) incl. `Ring0Independence` & `WF_vars` Ring 0 liveness |
+| **Concurrency & Race Detector** | **`0` data races** (100% pass across all packages) | `golang:1.22 go test -race -count=1 ./...` |
+| **Deterministic Chaos (`cmd/distrib`)** | **`5 / 5` campaigns PASS** | `OMISSION`, `SATURATE`, `LEASE`, `BYZANTINE` (`200/200` valid, `0` injected/stale), `MULTI_MESH` (`upstream_hits=1`) |
+
+### Unmodified Real-SDK & Framework Validation (`8 / 8` Cases, `3 / 3` Runs Each)
+
+Run via `bench/real_sdks/run_real_sdks.py` with all VEX2 flags enabled (`--vex2-zones --vex2-homeostasis --vex2-mesh --vex2-alphabet --vex2-claimcheck-dir`):
+
+| Case | SDK / Framework | Injected Fault | Baseline (`vexd` OFF) | Protected (`vexd` VEX2 ON) |
+| :---: | :--- | :--- | :--- | :--- |
+| 1 | `openai-node` (`^7.82.1`) | Post-commit `503` | FAIL 3/3 (`commits=[3, 3, 3]`) | PASS 3/3 (`commits=[1, 1, 1]`, signed receipt) |
+| 2 | `litellm` | Mid-stream `TCP RST` | FAIL 3/3 (`client spend=$0`) | PASS 3/3 (`escrow=[100, 100, 100]`, `Unknown`) |
+| 3 | `langgraph` | Post-commit `TCP RST` | FAIL 3/3 (`commits=[2, 2, 2]`) | PASS 3/3 (`t1=[1, 1, 1]`, `t2=[2, 2, 2]`) |
+| 4 | `@modelcontextprotocol/sdk` (`^1.32.3`) | 5-way OAuth stampede | FAIL 3/3 (`hits=[5, 5, 5]`) | PASS 3/3 (`hits=[1, 1, 1]`) |
+| 5 | `openai-node` (SSE stream) | None (Safe Control) | — | VERIFIED SAFE 3/3 (`100%` chunks + Ed25519 receipts) |
+| 6 | `langchain-core` (`1.9.6`) | Post-commit `TCP RST` | FAIL 3/3 (`commits=[2, 2, 2]`) | PASS 3/3 (`commits=[1, 1, 1]`, signed receipt) |
+| 7 | `langchain-core` (`1.9.6`) | Prompt-injected arg + `max_depth=3` | — | PASS 3/3 (`403` fail-closed, `0` leaked commits) |
+| 8 | `langchain-core` (`1.9.6`) | None (Safe Control) | — | VERIFIED SAFE 3/3 (`3/3` steps `200`, `0` false positives) |
+
+---
+
+## 4. Quickstart
+
+### Build Static Linux Binary
+```bash
+cd core
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o vexd ./cmd/vexd
+```
+
+### Run `vexd` with VEX2 Controls Enabled
+```bash
+VEX_LISTEN=127.0.0.1:4100 \
+VEX_UPSTREAM_URL=https://api.stripe.com \
+VEX_WAL_PATH=./vex.wal \
+VEX_BUDGET_CAP=100000 \
+./vexd \
+  --vex2-zones \
+  --vex2-homeostasis \
+  --vex2-mesh \
+  --vex2-alphabet ./alphabet.json \
+  --vex2-claimcheck-dir ./claimcheck \
+  --deadman-ttl 60s
+```
+
+### Run Race Detector, Chaos Harness & TLA+ Model Checker
+```bash
+# 1. Linux race-detector test suite (zero data races)
+docker run --rm -v "$(pwd)/core:/src" -w /src golang:1.22 go test -race -count=1 ./...
+
+# 2. All 5 deterministic chaos campaigns (OMISSION, SATURATE, LEASE, BYZANTINE, MULTI_MESH)
+cd core && go run ./cmd/distrib -campaign=all
+
+# 3. Exhaustive TLA+ / TLC check (EnvelopeV2.tla)
+cd spec && java -XX:+UseParallelGC -cp /path/to/tla2tools.jar tlc2.TLC -config EnvelopeV2.cfg -workers auto EnvelopeV2.tla
+```
+
+### Internal Wire & Endpoint Reference (Preserved for `v2.0.2` Reproducibility)
+```text
+Core headers:   X-VEX-Trigger[-Id], X-VEX-Resource[-Id], X-VEX-Action, X-VEX-Epoch,
+                X-VEX-MaxCost, X-VEX-RootId, X-VEX-Actor-Id, X-VEX-Priority-Ring,
+                X-VEX-Zone, X-VEX-Zone-Load, X-VEX-Lease-TTL, X-VEX-Receipt-Head,
+                X-VEX-Claim-Check, If-Match / X-VEX-Expected-State-Hash
+Control paths:  POST /vex/reconcile   POST /vex/abort/{rootId}   POST /vex/heartbeat/{rootId}
+                POST /vex/quorum/lease   POST /vex/quorum/restore   GET /vex/unknown
+                GET /vex/receipts   GET /vex/receipts/proof   GET /vex/pubkey
+                GET /vex/cytokines  GET /_vex/health   GET /_vex/status   GET /metrics
+```
+
+---
+
+## 5. Repository Layout
 
 ```text
 vex/
-├── spec/          # TLA+ formal specification (Envelope.tla, Envelope.cfg), WIRE_SPEC.md, SymPy/NumPy Lyapunov proof
-├── core/          # Go vexd daemon (stdlib-only) + unit, race, and benchmark tests
-├── sdks/          # Thin adapters for python/, typescript/, and go/
-├── cage/          # Docker One-Door isolation harness & mock target
-├── deploy/k8s/    # Production Kubernetes sidecar Deployment, NetworkPolicy, ConfigMap, scratch Dockerfile
-├── bench/         # Non-damage fleet suite, 100-agent storm, partition, Wiretrap compat, and real-SDK 3/3 suite
-└── scripts/       # Single-command verification runner (verify_all.ps1)
+├── spec/          # EnvelopeV2.tla, EnvelopeV2.cfg, Envelope.tla, WIRE_SPEC.md, Lyapunov stability analysis
+├── core/          # Zero-dependency Go vexd daemon, pkg/{gate,zone,homeostasis,mesh,recovery,receipt}, cmd/{vexd,distrib}
+├── sdks/          # Thin wrappers for python/, typescript/, and go/
+├── cage/          # Docker default-deny egress isolation harness
+├── deploy/k8s/    # Kubernetes sidecar Deployment, NetworkPolicy, ConfigMap, scratch Dockerfile
+├── bench/         # Non-damage suite, retry-storm bench, and real-SDK 3/3 harness (incl. langchain-core)
+└── scripts/       # Automated verification runner (verify_all.ps1)
 ```
 
 ---
 
-## Quick Start & Verification
+## 6. Explicit Scope & Limitations
 
-### Run `vexd` Locally
-```bash
-cd core
-go run ./cmd/vexd --policy ../deploy/k8s/vex-policy-configmap.yaml --deadman-ttl 60s
-```
-
-### Run All Verification Gates
-```powershell
-# TLC model check + Linux Docker go test -race + Lyapunov ODE + all benchmark suites
-.\scripts\verify_all.ps1
-
-# Include real production SDKs (openai-node, litellm, langgraph, @modelcontextprotocol/sdk)
-.\scripts\verify_all.ps1 -RealSdks
-```
-
-### Observed Verification Summary
-- **TLA+ / TLC (`spec/Envelope.tla`):** `214,625` states generated, `26,664` distinct states, **0 invariant violations**, **0 temporal violations**, **0 deadlocks**.
-- **Linux Race-Detector Gate (`go test -v -race ./...`):** **17/17 tests passed** with **0 data races**.
-- **5 Non-Damage Guarantees (`bench/step4_non_damage_report.json`):**
-  - Hot-path latency: `0.1695 ms` in-memory
-  - SSE TTFT delta (50 concurrent streams): `0.063 ms`
-  - Legitimate payment pass rate (after `503` blip): `200 / 200` (`100%`)
-  - `SIGKILL` on 10% of 10-pod fleet: `1.0` surviving goodput, `max_commits_per_key = 1`
-  - Post-fault recovery (100 agents, 3s fault + 1.5s delayed telemetry): `0.9534` goodput
-- **Real-SDK 3/3 Evaluation (`bench/real_sdks/step5_real_sdk_table.md`):**
-  - `openai-node` (post-commit `503`): Baseline `FAIL 3/3` (`[3, 3, 3]`) -> VEX `PASS 3/3` (`[1, 1, 1]`)
-  - `litellm` (mid-stream `TCP RST`): Baseline `FAIL 3/3` (`$0` spend) -> VEX `PASS 3/3` (`escrow=[100, 100, 100]`, `Unknown`)
-  - `langgraph` (post-commit `TCP RST`): Baseline `FAIL 3/3` (`[2, 2, 2]`) -> VEX `PASS 3/3` (`t1=[1, 1, 1]`, `t2=[2, 2, 2]`)
-  - `@modelcontextprotocol/sdk` (5-way OAuth stampede): Baseline `FAIL 3/3` (`[5, 5, 5]`) -> VEX `PASS 3/3` (`[1, 1, 1]`)
-  - `openai-node` (SSE safe control): `VERIFIED SAFE 3/3` (`100%` chunks + Ed25519 receipts)
+1. **Pod-local `UNKNOWN` quarantine state:** Quarantine and WAL recovery state are scoped to the owning `vexd` pod (modeled via sticky `trigger_id` affinity `Owner(k)` in `EnvelopeV2.tla`); cross-pod `UNKNOWN` routing via consistent hashing or replicated quarantine logs is planned next.
+2. **Cluster-level peer trust for in-band epoch headers:** In-band `X-VEX-Epoch` propagation assumes mTLS / Kubernetes `NetworkPolicy` trust between `vexd` peers. Untrusted incoming agent requests carrying inflated `X-VEX-Epoch` values are explicitly ignored and unit-tested (`TestAgentCannotPoisonMeshEpoch`).
+3. **Deferred to VEX3:** Economic slashing, coercion-resistant multi-org consensus, and out-of-band Z3/ZKP receipt auditing are intentionally excluded from VEX2 to preserve the `< 1 ms` synchronous hot-path budget.
