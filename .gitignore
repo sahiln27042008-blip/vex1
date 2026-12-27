@@ -12,6 +12,7 @@ bench/bin/
 
 # TLA+ TLC state dumps
 spec/states/
+*_TTrace_*
 
 # Runtime logs, WALs, databases, secrets
 *.log
